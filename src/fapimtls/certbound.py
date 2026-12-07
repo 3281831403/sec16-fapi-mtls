@@ -18,7 +18,7 @@ CONFIRM = "x5t#S256"
 NAME = re.compile(r"^cn=[a-z0-9][a-z0-9.-]{2,62}$")
 SERIAL = re.compile(r"^[0-9a-f]{8,40}$")
 DER = re.compile(r"^[A-Za-z0-9_-]{64,128}$")
-SAN = re.compile(r"^[A-Za-z0-9.-]+$")
+SAN = re.compile(r"^[a-z0-9.-]+$")
 ORIGIN = re.compile(r"^https://[a-z0-9][a-z0-9.-]*[a-z0-9]$")
 SCOPE = re.compile(r"^[a-z][a-z0-9:._-]{2,31}$")
 THUMB = re.compile(r"^[0-9a-fA-F]{32}$")
@@ -203,7 +203,7 @@ def verify_chain(certed, chain, now):
     """Verify length, validity, linkage, leaf usage and the trust anchor."""
     if certed.get("state") != "certed":
         return certed
-    entries = _items(chain, 1, MAX_CHAIN + 1)
+    entries = _items(chain, 1, MAX_CHAIN)
     stamp = _int(now, 0, 10 ** 9)
     leaf = certed["leaf"]
     if entries[0] != leaf:
@@ -222,14 +222,16 @@ def verify_chain(certed, chain, now):
     for cert in parsed_chain:
         if stamp < cert["not_before"]:
             return _skip("chain", "validity")
-        if stamp >= cert["not_after"]:
+        if stamp > cert["not_after"]:
             return _skip("chain", "validity")
-    for index in range(1, min(2, len(parsed_chain))):
+    for index in range(1, len(parsed_chain)):
         if parsed_chain[index]["subject"] != parsed_chain[index - 1]["issuer"]:
             return _skip("chain", "linkage")
-    if parsed_chain[-1]["subject"] not in certed["trust_anchors"]:
+    if parsed_chain[-1]["issuer"] not in certed["trust_anchors"]:
         return _skip("chain", "anchor")
-    if "clientAuth" not in certed["usages"]:
+    if "digitalSignature" not in certed["usages"]:
+        return _skip("chain", "usage")
+    if certed["require_client_auth"] and "clientAuth" not in certed["usages"]:
         return _skip("chain", "usage")
     state = dict(certed)
     state.update(
@@ -249,11 +251,11 @@ def bind_confirmation(verified, token):
     if verified.get("state") != "verified":
         return verified
     claims = _exact(token, ("cnf", "scope", "exp", "iat", "aud"))
-    cnf = _object(claims["cnf"], (CONFIRM,), ("kid",))
+    cnf = _exact(claims["cnf"], (CONFIRM,))
     thumb = cnf[CONFIRM]
     if not isinstance(thumb, str) or THUMB.match(thumb) is None:
         _fail()
-    if thumb.lower() != verified["thumbprint"].lower():
+    if thumb != verified["thumbprint"]:
         return _skip("bind", "thumbprint")
     scopes = []
     for item in _items(claims["scope"], 1, MAX_SCOPES):
@@ -287,7 +289,7 @@ def check_claims(bound, now):
         return _skip("claims", "lifetime")
     if stamp < bound["iat"] - bound["clock_skew"]:
         return _skip("claims", "window")
-    if stamp >= bound["exp"]:
+    if stamp > bound["exp"]:
         return _skip("claims", "window")
     state = dict(bound)
     state.update(
@@ -313,6 +315,8 @@ def grant(claimed, requested):
         asked.append(text)
     chosen = []
     for text in claimed["granted"]:
+        if text not in claimed["scopes"]:
+            return _skip("grant", "scope")
         if text in asked:
             chosen.append(text)
     if not chosen:
